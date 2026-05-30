@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Remote Desktop — Controller</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #0f0f0f; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; }
+
+  #login-screen {
+    display: flex; align-items: center; justify-content: center;
+    height: 100vh; flex-direction: column; gap: 16px;
+  }
+  .login-box {
+    background: #1c1c1c; border: 1px solid #333; border-radius: 12px;
+    padding: 32px; width: 340px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .login-box h1 { font-size: 20px; font-weight: 500; margin-bottom: 4px; }
+  .login-box p { font-size: 13px; color: #888; }
+  .login-box input {
+    background: #111; border: 1px solid #333; border-radius: 8px;
+    padding: 10px 12px; color: #e0e0e0; font-size: 14px; width: 100%;
+  }
+  .login-box input:focus { outline: none; border-color: #555; }
+  .btn {
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 16px; font-size: 14px; cursor: pointer; width: 100%;
+  }
+  .btn:hover { background: #1d4ed8; }
+  .btn.secondary { background: transparent; border: 1px solid #444; color: #ccc; }
+  .btn.secondary:hover { background: #222; }
+  .error-msg { color: #f87171; font-size: 13px; display: none; }
+
+  #connect-screen {
+    display: none; align-items: center; justify-content: center;
+    height: 100vh; flex-direction: column; gap: 16px;
+  }
+  .connect-box {
+    background: #1c1c1c; border: 1px solid #333; border-radius: 12px;
+    padding: 32px; width: 340px; display: flex; flex-direction: column; gap: 14px;
+  }
+
+  #session-screen { display: none; flex-direction: column; height: 100vh; }
+
+  #toolbar {
+    background: #1a1a1a; border-bottom: 1px solid #2a2a2a;
+    padding: 8px 16px; display: flex; align-items: center; gap: 12px;
+    flex-shrink: 0;
+  }
+  #toolbar .logo { font-weight: 500; font-size: 14px; color: #aaa; margin-right: 8px; }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .status-dot.red { background: #ef4444; }
+  #status-text { font-size: 13px; color: #888; }
+  #session-id-display { font-size: 12px; color: #666; margin-left: auto; }
+  .tb-btn {
+    background: transparent; border: 1px solid #333; border-radius: 6px;
+    color: #ccc; padding: 5px 12px; font-size: 12px; cursor: pointer;
+  }
+  .tb-btn:hover { background: #2a2a2a; }
+  .tb-btn.danger { border-color: #7f1d1d; color: #f87171; }
+  .tb-btn.danger:hover { background: #1c0a0a; }
+
+  #screen-area {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; position: relative; background: #050505;
+  }
+  #remote-video {
+    max-width: 100%; max-height: 100%; display: block;
+    cursor: crosshair; border: 1px solid #222; border-radius: 4px;
+  }
+  #overlay-msg {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    text-align: center; color: #555;
+  }
+  #overlay-msg svg { margin-bottom: 12px; opacity: 0.3; }
+  #overlay-msg p { font-size: 14px; }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login-screen">
+  <div class="login-box">
+    <h1>🖥️ Remote Desktop</h1>
+    <p>Enter the access password to continue</p>
+    <input type="password" id="password-input" placeholder="Password" />
+    <p class="error-msg" id="login-error">Incorrect password. Try again.</p>
+    <button class="btn" onclick="login()">Continue →</button>
+  </div>
+</div>
+
+<!-- CONNECT TO SESSION -->
+<div id="connect-screen">
+  <div class="connect-box">
+    <h1>Connect to device</h1>
+    <p style="font-size:13px; color:#888;">Enter the 8-character session ID shown on the agent device.</p>
+    <input type="text" id="session-input" placeholder="e.g. A1B2C3D4" maxlength="8"
+      style="text-transform:uppercase; letter-spacing: 3px; font-size: 18px; text-align: center;" />
+    <p class="error-msg" id="connect-error">Session not found. Check the ID and try again.</p>
+    <button class="btn" onclick="connectToSession()">Connect →</button>
+    <p style="font-size:12px; color:#555; text-align:center;">The agent must have the /agent page open and share their session ID with you.</p>
+  </div>
+</div>
+
+<!-- ACTIVE SESSION -->
+<div id="session-screen">
+  <div id="toolbar">
+    <span class="logo">Remote Desktop</span>
+    <div class="status-dot" id="dot"></div>
+    <span id="status-text">Connecting…</span>
+    <span id="session-id-display"></span>
+    <button class="tb-btn" onclick="sendCtrlAltDel()">Ctrl+Alt+Del</button>
+    <button class="tb-btn" onclick="toggleFullscreen()">Fullscreen</button>
+    <button class="tb-btn danger" onclick="disconnect()">Disconnect</button>
+  </div>
+  <div id="screen-area">
+    <video id="remote-video" autoplay playsinline></video>
+    <div id="overlay-msg">
+      <svg width="48" height="48" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24">
+        <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+      </svg>
+      <p>Waiting for agent screen…</p>
+    </div>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let socket, pc, token, sessionId;
+
+function show(id) {
+  ['login-screen','connect-screen','session-screen'].forEach(s => {
+    document.getElementById(s).style.display = 'none';
+  });
+  document.getElementById(id).style.display =
+    id === 'session-screen' ? 'flex' : 'flex';
+}
+
+async function login() {
+  const pw = document.getElementById('password-input').value;
+  const res = await fetch('/auth', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ password: pw })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    token = data.token;
+    document.getElementById('login-error').style.display = 'none';
+    show('connect-screen');
+  } else {
+    document.getElementById('login-error').style.display = 'block';
+  }
+}
+
+document.getElementById('password-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') login();
+});
+
+function connectToSession() {
+  const id = document.getElementById('session-input').value.toUpperCase().trim();
+  if (id.length !== 8) return;
+  sessionId = id;
+  show('session-screen');
+  document.getElementById('session-id-display').textContent = `Session: ${sessionId}`;
+  startController();
+}
+
+document.getElementById('session-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') connectToSession();
+});
+
+function startController() {
+  socket = io();
+
+  socket.on('connect', () => {
+    socket.emit('controller:join', { sessionId, token });
+  });
+
+  socket.on('controller:joined', () => {
+    setStatus('Waiting for agent…', false);
+  });
+
+  socket.on('error', (msg) => {
+    document.getElementById('connect-error').textContent = msg;
+    document.getElementById('connect-error').style.display = 'block';
+    show('connect-screen');
+  });
+
+  socket.on('session:ended', (msg) => {
+    setStatus('Session ended: ' + msg, true);
+    if (pc) pc.close();
+  });
+
+  // WebRTC: receive offer from agent
+  socket.on('webrtc:offer', async (offer) => {
+    pc = createPeerConnection();
+    await pc.setRemoteDescription(offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit('webrtc:answer', answer);
+    setStatus('Connected', false);
+  });
+
+  socket.on('webrtc:ice', async (candidate) => {
+    try { await pc?.addIceCandidate(candidate); } catch(e) {}
+  });
+}
+
+function createPeerConnection() {
+  const connection = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+
+  connection.onicecandidate = (e) => {
+    if (e.candidate) socket.emit('webrtc:ice', e.candidate);
+  };
+
+  connection.ontrack = (e) => {
+    const video = document.getElementById('remote-video');
+    video.srcObject = e.streams[0];
+    document.getElementById('overlay-msg').style.display = 'none';
+  };
+
+  connection.onconnectionstatechange = () => {
+    if (connection.connectionState === 'disconnected') {
+      setStatus('Disconnected', true);
+    }
+  };
+
+  return connection;
+}
+
+// ── Input capture ──
+const video = document.getElementById('remote-video');
+
+video.addEventListener('mousemove', (e) => {
+  const rect = video.getBoundingClientRect();
+  socket?.emit('input:mouse', {
+    type: 'move',
+    x: (e.clientX - rect.left) / rect.width,
+    y: (e.clientY - rect.top) / rect.height
+  });
+});
+
+video.addEventListener('mousedown', (e) => {
+  socket?.emit('input:mouse', { type: 'down', button: e.button });
+});
+
+video.addEventListener('mouseup', (e) => {
+  socket?.emit('input:mouse', { type: 'up', button: e.button });
+});
+
+video.addEventListener('contextmenu', (e) => e.preventDefault());
+
+video.addEventListener('wheel', (e) => {
+  socket?.emit('input:mouse', { type: 'scroll', dx: e.deltaX, dy: e.deltaY });
+});
+
+document.addEventListener('keydown', (e) => {
+  if (document.activeElement === video || document.getElementById('session-screen').style.display !== 'none') {
+    socket?.emit('input:keyboard', { type: 'down', key: e.key, code: e.code });
+    e.preventDefault();
+  }
+});
+
+document.addEventListener('keyup', (e) => {
+  socket?.emit('input:keyboard', { type: 'up', key: e.key, code: e.code });
+});
+
+function sendCtrlAltDel() {
+  socket?.emit('input:keyboard', { type: 'combo', keys: ['Control','Alt','Delete'] });
+}
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    document.getElementById('screen-area').requestFullscreen();
+  } else {
+    document.exitFullscreen();
+  }
+}
+
+function disconnect() {
+  socket?.disconnect();
+  if (pc) pc.close();
+  show('connect-screen');
+  setStatus('Connecting…', false);
+}
+
+function setStatus(text, isError) {
+  document.getElementById('status-text').textContent = text;
+  document.getElementById('dot').className = 'status-dot' + (isError ? ' red' : '');
+}
+</script>
+</body>
+</html>

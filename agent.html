@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Remote Desktop — Agent</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, sans-serif; background: #0f0f0f; color: #e0e0e0;
+    height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .box {
+    background: #1c1c1c; border: 1px solid #333; border-radius: 12px;
+    padding: 36px 32px; width: 380px; display: flex; flex-direction: column; gap: 16px;
+  }
+  h1 { font-size: 20px; font-weight: 500; }
+  p { font-size: 13px; color: #888; line-height: 1.6; }
+  input {
+    background: #111; border: 1px solid #333; border-radius: 8px;
+    padding: 10px 12px; color: #e0e0e0; font-size: 14px; width: 100%;
+  }
+  input:focus { outline: none; border-color: #555; }
+  .btn {
+    background: #2563eb; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 16px; font-size: 14px; cursor: pointer; width: 100%;
+  }
+  .btn:hover { background: #1d4ed8; }
+  .btn.danger { background: #7f1d1d; }
+  .btn.danger:hover { background: #991b1b; }
+  .error-msg { color: #f87171; font-size: 13px; display: none; }
+
+  #session-panel { display: none; flex-direction: column; gap: 16px; }
+  .session-id-box {
+    background: #111; border: 1px solid #2563eb; border-radius: 8px;
+    padding: 16px; text-align: center;
+  }
+  .session-id-label { font-size: 12px; color: #666; margin-bottom: 6px; }
+  .session-id-val { font-size: 32px; font-weight: 600; letter-spacing: 6px; color: #60a5fa; }
+
+  .status-row { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .dot.amber { background: #f59e0b; }
+  .dot.red { background: #ef4444; }
+  #status-text { font-size: 13px; color: #888; }
+
+  #preview { width: 100%; border-radius: 6px; border: 1px solid #222; display: none; }
+
+  .note { background: #1a1500; border: 1px solid #422; border-radius: 8px;
+    padding: 12px; font-size: 12px; color: #a0a0a0; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>🖥️ Agent — Share this device</h1>
+
+  <!-- Login -->
+  <div id="login-panel">
+    <p>Enter the access password to register this device as a controllable agent.</p>
+    <input type="password" id="password-input" placeholder="Password" />
+    <p class="error-msg" id="login-error">Incorrect password.</p>
+    <button class="btn" onclick="login()">Start sharing →</button>
+  </div>
+
+  <!-- Active session -->
+  <div id="session-panel">
+    <p>Share this session ID with the person who will control this device:</p>
+    <div class="session-id-box">
+      <div class="session-id-label">SESSION ID</div>
+      <div class="session-id-val" id="session-id-val">──────</div>
+    </div>
+
+    <div class="status-row">
+      <div class="dot amber" id="status-dot"></div>
+      <span id="status-text">Waiting for controller to connect…</span>
+    </div>
+
+    <video id="preview" autoplay muted playsinline></video>
+
+    <div class="note">
+      ⚠️ Only share with people you trust. They will see and control your entire screen.
+    </div>
+
+    <button class="btn danger" onclick="stopSharing()">Stop sharing</button>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+let socket, pc, localStream, token;
+
+async function login() {
+  const pw = document.getElementById('password-input').value;
+  const res = await fetch('/auth', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ password: pw })
+  });
+  const data = await res.json();
+  if (data.ok) {
+    token = data.token;
+    document.getElementById('login-error').style.display = 'none';
+    await startAgent();
+  } else {
+    document.getElementById('login-error').style.display = 'block';
+  }
+}
+
+document.getElementById('password-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') login();
+});
+
+async function startAgent() {
+  // Request screen capture
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { cursor: 'always', frameRate: 30 },
+      audio: false
+    });
+  } catch (err) {
+    alert('Screen sharing was denied or cancelled. Please try again.');
+    return;
+  }
+
+  // Show preview
+  const preview = document.getElementById('preview');
+  preview.srcObject = localStream;
+  preview.style.display = 'block';
+
+  // Switch panels
+  document.getElementById('login-panel').style.display = 'none';
+  document.getElementById('session-panel').style.display = 'flex';
+
+  // Connect socket
+  socket = io();
+
+  socket.on('connect', () => {
+    socket.emit('agent:register', { token });
+  });
+
+  socket.on('agent:registered', ({ sessionId }) => {
+    document.getElementById('session-id-val').textContent = sessionId;
+  });
+
+  socket.on('controller:connected', async () => {
+    setStatus('Controller connected — setting up stream…', 'amber');
+    await setupPeerConnection();
+  });
+
+  socket.on('controller:disconnected', () => {
+    setStatus('Controller disconnected. Waiting…', 'amber');
+    if (pc) { pc.close(); pc = null; }
+  });
+
+  socket.on('webrtc:answer', async (answer) => {
+    await pc?.setRemoteDescription(answer);
+    setStatus('Streaming — controller can see your screen', 'green');
+  });
+
+  socket.on('webrtc:ice', async (candidate) => {
+    try { await pc?.addIceCandidate(candidate); } catch(e) {}
+  });
+
+  // ── Input events from controller ──
+  socket.on('input:mouse', (data) => {
+    // In a browser agent, we can't inject OS mouse events.
+    // A native agent (see README) handles this with robotjs.
+    console.log('Mouse input received:', data);
+    // For demo: dispatch pointer event on the document
+    const x = data.x * window.screen.width;
+    const y = data.y * window.screen.height;
+    if (data.type === 'move') {
+      // Dispatching synthetic events won't control OS mouse
+      // This requires the native Electron/Node agent
+    }
+  });
+
+  socket.on('input:keyboard', (data) => {
+    console.log('Keyboard input received:', data);
+  });
+
+  // Stop sharing if stream ends (user clicks browser's stop button)
+  localStream.getVideoTracks()[0].addEventListener('ended', () => {
+    stopSharing();
+  });
+}
+
+async function setupPeerConnection() {
+  pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) socket.emit('webrtc:ice', e.candidate);
+  };
+
+  localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  socket.emit('webrtc:offer', offer);
+}
+
+function stopSharing() {
+  localStream?.getTracks().forEach(t => t.stop());
+  socket?.disconnect();
+  if (pc) pc.close();
+  window.location.reload();
+}
+
+function setStatus(text, color) {
+  document.getElementById('status-text').textContent = text;
+  document.getElementById('status-dot').className = 'dot ' + color;
+}
+</script>
+</body>
+</html>
